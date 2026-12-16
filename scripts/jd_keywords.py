@@ -1,0 +1,164 @@
+"""JD 关键词频次统计
+
+读取 JD 收集表（CSV），统计高频技能词，按出现条数排序输出，并写入报告文件。
+
+用法：
+    python scripts\\jd_keywords.py                 # 读 data/jd_data.csv
+    python scripts\\jd_keywords.py 某个文件.csv     # 读指定文件
+    python scripts\\jd_keywords.py --top 15         # 只看前 15 个
+"""
+
+import argparse
+import csv
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_INPUT = ROOT / "data" / "jd_data.csv"
+DEFAULT_OUTPUT = ROOT / "data" / "jd_keyword_report.csv"
+
+# 规范技能词 -> 在 JD 文本里可能的写法（英文不区分大小写）
+# 想统计别的词，直接往这里加一行即可，例如 "Go": ["go", "golang"]
+SKILLS = {
+    "Python": ["python"],
+    "PyTorch": ["pytorch", "torch"],
+    "TensorFlow": ["tensorflow"],
+    "LLM/大模型": ["大模型", "llm", "大语言模型"],
+    "Transformer": ["transformer"],
+    "RAG 检索增强": ["rag", "检索增强"],
+    "LangChain/LlamaIndex": ["langchain", "llamaindex", "llama index"],
+    "Agent 智能体": ["agent", "智能体"],
+    "Prompt 工程": ["prompt", "提示词"],
+    "微调/LoRA": ["微调", "finetune", "fine-tune", "lora", "sft"],
+    "向量数据库": ["向量数据库", "向量检索", "milvus", "faiss", "chroma", "pinecone"],
+    "数据处理": ["pandas", "numpy", "数据清洗", "数据分析"],
+    "机器学习基础": ["机器学习", "深度学习", "machine learning", "deep learning"],
+    "NLP": ["nlp", "自然语言处理"],
+    "后端接口": ["fastapi", "flask", "django", "后端", "接口开发"],
+    "Docker": ["docker", "容器"],
+    "Kubernetes": ["kubernetes", "k8s"],
+    "Linux": ["linux", "shell", "命令行"],
+    "数据库/SQL": ["sql", "mysql", "postgres", "postgresql"],
+    "部署/推理优化": ["vllm", "tensorrt", "量化", "推理优化", "模型部署", "部署"],
+    "Git": ["git", "github"],
+    "数学/算法基础": ["数学", "概率", "线性代数", "算法基础"],
+    "英文文献": ["英文", "论文", "文献"],
+}
+
+
+def load_rows(path):
+    """读取 CSV，返回非空行列表。"""
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames is None:
+            return []
+        rows = []
+        for row in reader:
+            values = [(v or "").strip() for v in row.values()]
+            if any(values):
+                rows.append(row)
+        return rows
+
+
+def field(row, name):
+    return (row.get(name) or "").strip()
+
+
+def count_skills(rows):
+    """返回 (硬性要求计数, 加分项计数, 涉及 JD 计数)。同一份 JD 里同一个词只算一次。"""
+    hard = Counter()
+    plus = Counter()
+    hit = Counter()
+    for row in rows:
+        hard_text = field(row, "硬性要求")
+        plus_text = field(row, "加分项")
+        for skill, aliases in SKILLS.items():
+            in_hard = any(re.search(re.escape(a), hard_text, re.IGNORECASE) for a in aliases)
+            in_plus = any(re.search(re.escape(a), plus_text, re.IGNORECASE) for a in aliases)
+            if in_hard:
+                hard[skill] += 1
+            if in_plus:
+                plus[skill] += 1
+            if in_hard or in_plus:
+                hit[skill] += 1
+    return hard, plus, hit
+
+
+def build_table(rows):
+    hard, plus, hit = count_skills(rows)
+    total = len(rows)
+    table = []
+    for skill in SKILLS:
+        if hit[skill] == 0:
+            continue
+        table.append(
+            {
+                "关键词": skill,
+                "硬性要求条数": hard[skill],
+                "加分项条数": plus[skill],
+                "涉及JD数": hit[skill],
+                "占比": f"{hit[skill] / total * 100:.0f}%" if total else "0%",
+            }
+        )
+    table.sort(key=lambda r: (-r["涉及JD数"], -r["硬性要求条数"], r["关键词"]))
+    return table, total
+
+
+def print_table(table, total, top):
+    print(f"共读取 {total} 条 JD")
+    if total == 0:
+        print("表里还没有数据，先往 data\\jd_data.csv 里填 JD。")
+        return
+    print()
+    header = f"{'关键词':<22}{'硬性':>6}{'加分':>6}{'涉及JD':>8}{'占比':>8}"
+    print(header)
+    print("-" * len(header))
+    for row in table[:top]:
+        print(
+            f"{row['关键词']:<22}{row['硬性要求条数']:>6}{row['加分项条数']:>6}"
+            f"{row['涉及JD数']:>8}{row['占比']:>8}"
+        )
+    print("-" * len(header))
+    print(f"共统计到 {len(table)} 个技能词，展示前 {min(top, len(table))} 个。")
+    print("说明：一条 JD 里同一个词只算一次，占比 = 涉及 JD 数 / 总条数。")
+
+
+def write_report(table, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(
+            f, fieldnames=["关键词", "硬性要求条数", "加分项条数", "涉及JD数", "占比"]
+        )
+        writer.writeheader()
+        writer.writerows(table)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="统计 JD 中的高频技能词")
+    parser.add_argument("input", nargs="?", default=str(DEFAULT_INPUT), help="JD 表路径")
+    parser.add_argument("--top", type=int, default=20, help="展示前 N 个关键词")
+    parser.add_argument("--out", default=str(DEFAULT_OUTPUT), help="报告输出路径")
+    args = parser.parse_args()
+
+    input_path = Path(args.input)
+    if not input_path.is_absolute():
+        input_path = Path.cwd() / input_path
+    if not input_path.exists():
+        print(f"找不到文件：{input_path}")
+        return 1
+
+    rows = load_rows(input_path)
+    table, total = build_table(rows)
+    print_table(table, total, args.top)
+
+    if total:
+        out_path = Path(args.out)
+        write_report(table, out_path)
+        print(f"\n报告已写入：{out_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
