@@ -106,10 +106,30 @@ def build_table(rows):
     return table, total
 
 
-def print_table(table, total, top):
-    print(f"共读取 {total} 条 JD")
+def default_report_path(input_path):
+    """按输入文件名生成报告名，避免副线数据覆盖主表报告。
+
+    jd_data.csv     -> jd_keyword_report.csv
+    jd_data_d.csv   -> jd_keyword_report_d.csv
+    jd_template.csv -> jd_keyword_report_template.csv
+    """
+    stem = input_path.stem
+    if stem == "jd_data":
+        return DEFAULT_OUTPUT
+    if stem.startswith("jd_data"):
+        tag = stem[len("jd_data"):]
+    elif stem.startswith("jd_"):
+        tag = stem[len("jd_"):]
+    else:
+        tag = stem
+    tag = re.sub(r"[^0-9A-Za-z\u4e00-\u9fa5]+", "_", tag).strip("_") or "report"
+    return DEFAULT_OUTPUT.with_name(f"jd_keyword_report_{tag}.csv")
+
+
+def print_table(table, total, top, source_name):
+    print(f"共读取 {total} 条 JD（来源：{source_name}）")
     if total == 0:
-        print("表里还没有数据，先往 data\\jd_data.csv 里填 JD。")
+        print(f"表里还没有数据，先往 {source_name} 里填 JD。")
         return
     print()
     header = f"{'关键词':<22}{'硬性':>6}{'加分':>6}{'涉及JD':>8}{'占比':>8}"
@@ -137,9 +157,18 @@ def write_report(table, path):
 
 def main():
     parser = argparse.ArgumentParser(description="统计 JD 中的高频技能词")
-    parser.add_argument("input", nargs="?", default=str(DEFAULT_INPUT), help="JD 表路径")
+    parser.add_argument(
+        "input",
+        nargs="?",
+        default=str(DEFAULT_INPUT),
+        help="JD 表路径，默认 data/jd_data.csv；副线可用 data/jd_data_d.csv",
+    )
     parser.add_argument("--top", type=int, default=20, help="展示前 N 个关键词")
-    parser.add_argument("--out", default=str(DEFAULT_OUTPUT), help="报告输出路径")
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="报告输出路径，默认按输入文件名生成（主表为 data/jd_keyword_report.csv）",
+    )
     args = parser.parse_args()
 
     input_path = Path(args.input)
@@ -151,10 +180,16 @@ def main():
 
     rows = load_rows(input_path)
     table, total = build_table(rows)
-    print_table(table, total, args.top)
+    try:
+        source_name = str(input_path.relative_to(Path.cwd()))
+    except ValueError:
+        source_name = str(input_path)
+    print_table(table, total, args.top, source_name)
 
     if total:
-        out_path = Path(args.out)
+        out_path = Path(args.out) if args.out else default_report_path(input_path)
+        if not out_path.is_absolute():
+            out_path = Path.cwd() / out_path
         write_report(table, out_path)
         print(f"\n报告已写入：{out_path}")
     return 0
