@@ -10,6 +10,7 @@
 
 import argparse
 import csv
+import io
 import re
 import sys
 from collections import Counter
@@ -48,18 +49,60 @@ SKILLS = {
 }
 
 
+ENCODINGS = ("utf-8-sig", "utf-8", "gb18030")  # gb18030 是 GBK 的超集，放最后兜底
+REQUIRED_COLUMNS = ("公司", "岗位名称", "硬性要求", "加分项")
+
+
+def read_text(path):
+    """按顺序尝试多种编码读取，返回 (文本, 实际使用的编码)。"""
+    raw = path.read_bytes()
+    for enc in ENCODINGS:
+        try:
+            return raw.decode(enc), enc
+        except UnicodeDecodeError:
+            continue
+    # 全部失败时用替换字符兜底，保证不崩
+    return raw.decode("gb18030", errors="replace"), "gb18030(含无法识别字符)"
+
+
+def guess_delimiter(text):
+    try:
+        return csv.Sniffer().sniff(text[:4096], delimiters=",;\t|").delimiter
+    except csv.Error:
+        return ","
+
+
 def load_rows(path):
-    """读取 CSV，返回非空行列表。"""
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        reader = csv.DictReader(f)
-        if reader.fieldnames is None:
-            return []
-        rows = []
-        for row in reader:
-            values = [(v or "").strip() for v in row.values()]
-            if any(values):
-                rows.append(row)
-        return rows
+    """读取 CSV，返回 (行字典列表, 编码, 问题列表)。
+
+    兼容 utf-8-sig / utf-8 / gb18030；字段内换行由 csv 模块处理；
+    列数不齐的行会补齐或截断，并记录为问题而不是崩溃。
+    """
+    text, encoding = read_text(path)
+    if not text.strip():
+        return [], encoding, []
+
+    reader = csv.reader(io.StringIO(text), delimiter=guess_delimiter(text))
+    header = None
+    rows = []
+    problems = []
+    for row in reader:
+        if not any((c or "").strip() for c in row):
+            continue  # 跳过空行
+        if header is None:
+            header = [(c or "").strip().lstrip("\ufeff") for c in row]
+            continue
+        if len(row) != len(header):
+            problems.append(
+                f"第 {reader.line_num} 行有 {len(row)} 个字段，表头是 {len(header)} 个"
+                "（常见原因：字段内含英文逗号但没加引号），已按表头补齐/截断"
+            )
+            row = (row + [""] * len(header))[: len(header)]
+        rows.append(dict(zip(header, row)))
+
+    if header is None:
+        problems.append("文件里没有任何内容行")
+    return rows, encoding, problems
 
 
 def field(row, name):
@@ -178,13 +221,20 @@ def main():
         print(f"找不到文件：{input_path}")
         return 1
 
-    rows = load_rows(input_path)
+    rows, encoding, problems = load_rows(input_path)
     table, total = build_table(rows)
     try:
         source_name = str(input_path.relative_to(Path.cwd()))
     except ValueError:
         source_name = str(input_path)
     print_table(table, total, args.top, source_name)
+    print(f"识别编码：{encoding}")
+    if rows:
+        missing = [c for c in REQUIRED_COLUMNS if c not in rows[0]]
+        if missing:
+            print(f"⚠ 表头缺少字段：{'、'.join(missing)}，这些字段会被当成空值")
+    for problem in problems:
+        print(f"⚠ {problem}")
 
     if total:
         out_path = Path(args.out) if args.out else default_report_path(input_path)
